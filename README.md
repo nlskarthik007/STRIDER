@@ -36,6 +36,8 @@
 | :--- | :--- | :--- |
 | **Held-Out Benchmark** | 40 Unseen Multi-Zone Maps (4 Families) | **95.0% (`38/40`)** (`10/10` on `ortho`, `curve`, `open`) |
 | **Stress-Test Benchmark** | 80 Unseen Multi-Zone Maps (Noise ON) | **92.5% (`74/80`)** across all 4 geometry families |
+| **Known-Map A\* (7×7 Hybrid)** | 40 Unseen Hybrid Arenas (`--known-map` + `km_polish`) | **100.0% (`40/40`)** • **40/40 zero-hit** |
+| **All-Terrain Known vs Unknown** | 6 Terrains × 10 Fresh Unseen Seeds (`900..909`) | **60/60 (100%)** known-map vs **55/60 (91.7%)** unknown-map (**2.4× faster**) |
 | **Collision Safety** | Zero-Hit Rate Across All Solved Runs | **100% (`38/38` held-out, `74/74` stress test)** |
 | **Showcase Gauntlet** | 4.25 × 4.25 m 5-Terrain Dead-End Course | **50.8 s** • **0 wall hits** • **180° backtracking** |
 | **Policy Interface** | Observation / Continuous Action Space | **28-dim** local vector / **Box(2)** (`v`, `ω`) at **10 Hz** |
@@ -86,42 +88,86 @@ STRIDER decouples **continuous high-level navigation & memory** from **high-freq
 
 ---
 
+## Known-Map Global Navigation (`env/known_map_planner.py`)
+
+In addition to map-free exploration, STRIDER now supports **known-map scenarios** by pairing a reusable global planner (`KnownMapPlanner`) with the same 192-unit LSTM local controller:
+
+- **Direct MuJoCo Map Extraction (`KnownMapPlanner.from_mujoco`):** Builds a 2D occupancy grid directly from compiled `wall_*` boxes (including rotated baffles) and cylinders—no duplicated map definitions needed.
+- **Clearance-Weighted A\*:** Inflates obstacles by `robot_radius = 0.14 m` (with fallback retry for tight gaps) and uses a multi-source BFS distance-to-wall field so paths stay centered inside corridors and `0.56 m` doorways.
+- **Line-of-Sight Waypoint Tracking:** Prunes paths and enforces line-of-sight on lookahead waypoints so the buggy never cuts around wall corners or U-trap tips.
+- **Seamless Policy Interface (`steer_obs`):** Feeds ego-frame distance & bearing into the exact `PlanarLidarSensorSuite` observation slots (`obs[21:24]`), clears visited density (`obs[24:28] = -1.0`), and resets the LSTM hidden state on sharp reversals (`>100°`).
+- **Visual Path Overlay:** Draws the planned A\* path as cyan floor markers in `--view` and `--record` modes.
+
+### Known-Map vs Unknown-Map Benchmarks (Sensor Noise ON)
+
+#### 40 Unseen 7×7 Multi-Terrain Hybrid Arenas (`seeds 700..739`)
+| Configuration | Solve Rate | Zero-Hit Solves | Failure Seeds |
+| :--- | :--- | :--- | :--- |
+| Map-Free STRIDER (`95pct_0hit`) | `31/40` (`77.5%`) | `26/31` | `[704, 705, 706, 708, 712, 714, 722, 724, 733]` |
+| Known-Map A\* + STRIDER (`95pct_0hit`) | `36/40` (`90.0%`) | `33/36` | `[700, 714, 718, 733]` |
+| **Known-Map A\* + Polished STRIDER (`km_polish`)** | **`40/40` (`100.0%`)** | **`40/40`** | **`[]`** |
+| Greedy Front-Sector Rule | `0/40` (`0.0%`) | `0/0` | all |
+
+#### Across All 6 Terrain Conditions (`10` Fresh Unseen Seeds `900..909` per Terrain)
+| Terrain | Known-Map A\* (`km_polish`) | Unknown-Map (`95pct_0hit`) | Speedup |
+| :--- | :--- | :--- | :--- |
+| `pavement` | `10/10` (`0-hit: 10`) · `20.9s` · `0` hits | `10/10` (`0-hit: 9`) · `47.2s` · `2` avg hits | **2.3×** |
+| `gravel` | `10/10` (`0-hit: 10`) · `20.8s` · `0` hits | `7/10` (`0-hit: 6`) · `53.4s` · `1963` avg hits | **2.6×** |
+| `sand` | `10/10` (`0-hit: 10`) · `20.8s` · `0` hits | `10/10` (`0-hit: 10`) · `59.1s` · `0` hits | **2.8×** |
+| `ice` | `10/10` (`0-hit: 10`) · `20.9s` · `0` hits | `10/10` (`0-hit: 9`) · `47.2s` · `2` avg hits | **2.3×** |
+| `mud` | `10/10` (`0-hit: 10`) · `21.7s` · `0` hits | `9/10` (`0-hit: 9`) · `53.1s` · `0` hits | **2.4×** |
+| `multi_zone` | `10/10` (`0-hit: 10`) · `20.9s` · `0` hits | `9/10` (`0-hit: 9`) · `42.8s` · `0` hits | **2.0×** |
+| **TOTAL** | **`60/60` (`100.0%`) · `0-hit: 60/60`** | **`55/60` (`91.7%`) · `0-hit: 52/55`** | **~2.4×** |
+
+---
+
 ## Quick Setup & Running Guide
 
 ### 1. Clone & Create Virtual Environment
 ```bash
-git clone [https://github.com/nlskarthik007/RL_buggy_2.0.git](https://github.com/nlskarthik007/RL_buggy_2.0.git)
-cd RL_buggy_2.0
+git clone https://github.com/nlskarthik007/STRIDER.git
+cd STRIDER
 
 python3 -m venv .venv
 source .venv/bin/activate        # Linux / macOS
 # .venv\Scripts\activate         # Windows PowerShell
+```
 
-## Quick Setup & Running Guide
-
+### 2. Install Dependencies
+Requires **Python 3.10+**:
 ```bash
-git clone https://github.com/nlskarthik007/RL_buggy_2.0.git
-cd RL_buggy_2.0
-
-python3 -m venv .venv
-source .venv/bin/activate        # Linux / macOS
-# .venv\Scripts\activate         # Windows PowerShell
-
-2. Install Dependencies
-Requires Python 3.10+:
-
-Bash
 pip install --upgrade pip
 pip install mujoco gymnasium stable-baselines3 sb3-contrib torch numpy "imageio[ffmpeg]"
+```
 
-3. Run the Pre-Trained Unified Agent (95.0% / 0-Hit Champion)
-40-Map Held-Out Benchmark across all 4 geometry/terrain families:
+### 3. Run the Pre-Trained Unified Agent (Map-Free)
+- **40-Map Held-Out Benchmark across all 4 geometry/terrain families:**
+  ```bash
+  python3 train_unified_v2.py --eval checkpoints/unified_lidar_v2_95pct_0hit.zip
+  ```
+- **Interactive 3D Viewer (`ortho_maze` | `curve_track` | `open_arena` | `hybrid_arena`):**
+  ```bash
+  LC_ALL=C.UTF-8 python3 train_unified_v2.py --view hybrid_arena 9803 checkpoints/unified_lidar_v2_95pct_0hit.zip
+  ```
 
-Bash
-python3 train_unified_v2.py --eval checkpoints/unified_lidar_v2_95pct_0hit.zip
-Interactive 3D Viewer (ortho_maze | curve_track | open_arena | hybrid_arena):
+### 4. Run 7×7 Hybrid Arenas (Map-Free & Known-Map A\*)
+```bash
+# Headless 40-seed benchmark (map-free)
+python3 eval_7x7_hybrid.py
 
-Bash
-LC_ALL=C.UTF-8 python3 train_unified_v2.py --view hybrid_arena 9803 checkpoints/unified_lidar_v2_95pct_0hit.zip
-Multi-Terrain Showcase Gauntlet (90° turns + dead-end backtracking + Ice hairpin + Mud pillar room):
+# Headless 40-seed benchmark (known-map A* with polished checkpoint)
+python3 eval_7x7_hybrid.py --known-map --ckpt checkpoints/unified_lidar_v2_km_polish.zip
+
+# Live 3D MuJoCo viewer with cyan planned path overlay
+LC_ALL=C.UTF-8 python3 eval_7x7_hybrid.py --view --known-map --ckpt checkpoints/unified_lidar_v2_km_polish.zip 714
+
+# Record video with planned path overlay
+python3 eval_7x7_hybrid.py --record --known-map --ckpt checkpoints/unified_lidar_v2_km_polish.zip 714
+```
+
+### 5. Train the Known-Map DAgger Polish Checkpoint
+```bash
+python3 train_known_map_polish.py
+```
+Fine-tunes `checkpoints/unified_lidar_v2_95pct_0hit.zip` into `checkpoints/unified_lidar_v2_km_polish.zip` using 4 DAgger rounds on disjoint training seeds (`1000..1439`) with held-out validation (`800..811`).
 
